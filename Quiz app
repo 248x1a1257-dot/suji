@@ -1,0 +1,531 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:intl/intl.dart';
+
+void main() {
+  runApp(const NewsReaderApp());
+}
+
+const String apiKey = 'YOUR_API_KEY';
+
+class Article {
+  final String title;
+  final String source;
+  final String date;
+  final String description;
+  final String content;
+  final String image;
+  final String url;
+  final String category;
+
+  Article({
+    required this.title,
+    required this.source,
+    required this.date,
+    required this.description,
+    required this.content,
+    required this.image,
+    required this.url,
+    required this.category,
+  });
+
+  factory Article.fromJson(Map<String, dynamic> json) {
+    return Article(
+      title: json['title'] ?? 'No title',
+      source: json['source']?['name'] ?? 'Unknown',
+      date: json['publishedAt'] ?? '',
+      description: json['description'] ?? 'No description',
+      content: json['content'] ?? 'No content available',
+      image: json['urlToImage'] ?? '',
+      url: json['url'] ?? '',
+      category: '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'source': source,
+    'date': date,
+    'description': description,
+    'content': content,
+    'image': image,
+    'url': url,
+    'category': category,
+  };
+}
+
+class NewsReaderApp extends StatelessWidget {
+  const NewsReaderApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'News Reader',
+      theme: ThemeData(
+        colorSchemeSeed: Colors.blue,
+        useMaterial3: true,
+      ),
+      home: const NewsHomePage(),
+    );
+  }
+}
+
+class NewsHomePage extends StatefulWidget {
+  const NewsHomePage({super.key});
+
+  @override
+  State<NewsHomePage> createState() => _NewsHomePageState();
+}
+
+class _NewsHomePageState extends State<NewsHomePage> {
+  List<Article> articles = [];
+  List<Article> bookmarks = [];
+
+  bool loading = true;
+  String selectedCategory = 'general';
+  String selectedTab = 'News';
+
+  final List<String> categories = [
+    'general',
+    'technology',
+    'business',
+    'sports',
+    'health',
+    'science',
+    'entertainment',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    loadBookmarks();
+    fetchNews();
+  }
+
+  // Fetch current news from API
+  Future<void> fetchNews() async {
+    setState(() => loading = true);
+
+    try {
+      final uri = Uri.https(
+        'newsapi.org',
+        '/v2/top-headlines',
+        {
+          'country': 'us',
+          'category': selectedCategory,
+          'apiKey': apiKey,
+        },
+      );
+
+      final response = await http.get(uri);
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+
+        setState(() {
+          articles = (data['articles'] as List)
+              .map((item) => Article.fromJson(item))
+              .where((article) =>
+                  article.title != '[Removed]')
+              .toList();
+        });
+      } else {
+        throw Exception('API error: ${response.statusCode}');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to load news: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  // Load saved bookmarks
+  Future<void> loadBookmarks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList('bookmarks') ?? [];
+
+    setState(() {
+      bookmarks = saved.map((item) {
+        return Article.fromJson(jsonDecode(item));
+      }).toList();
+    });
+  }
+
+  // Add or remove bookmark
+  Future<void> toggleBookmark(Article article) async {
+    final exists = bookmarks.any((a) => a.url == article.url);
+
+    setState(() {
+      if (exists) {
+        bookmarks.removeWhere((a) => a.url == article.url);
+      } else {
+        bookmarks.add(article);
+      }
+    });
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      'bookmarks',
+      bookmarks.map((a) => jsonEncode(a.toJson())).toList(),
+    );
+  }
+
+  bool isBookmarked(Article article) {
+    return bookmarks.any((a) => a.url == article.url);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final displayedArticles =
+        selectedTab == 'News' ? articles : bookmarks;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'News Reader',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        centerTitle: true,
+      ),
+      body: Column(
+        children: [
+          if (selectedTab == 'News')
+            SizedBox(
+              height: 55,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: categories.map((category) {
+                  return Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: ChoiceChip(
+                      label: Text(
+                        category[0].toUpperCase() +
+                            category.substring(1),
+                      ),
+                      selected: selectedCategory == category,
+                      onSelected: (_) {
+                        setState(() {
+                          selectedCategory = category;
+                        });
+                        fetchNews();
+                      },
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+
+          Expanded(
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : displayedArticles.isEmpty
+                    ? const Center(child: Text('No articles available'))
+                    : RefreshIndicator(
+                        onRefresh: selectedTab == 'News'
+                            ? fetchNews
+                            : loadBookmarks,
+                        child: ListView.builder(
+                          itemCount: displayedArticles.length,
+                          itemBuilder: (context, index) {
+                            final article = displayedArticles[index];
+
+                            return Card(
+                              margin: const EdgeInsets.all(10),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                onTap: () async {
+                                  await Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => ArticleDetailPage(
+                                        article: article,
+                                        bookmarked: isBookmarked(article),
+                                        onBookmark: () =>
+                                            toggleBookmark(article),
+                                      ),
+                                    ),
+                                  );
+                                  loadBookmarks();
+                                  setState(() {});
+                                },
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    if (article.image.isNotEmpty)
+                                      Image.network(
+                                        article.image,
+                                        height: 190,
+                                        width: double.infinity,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) =>
+                                            const SizedBox(
+                                          height: 100,
+                                          child: Icon(Icons.image),
+                                        ),
+                                      ),
+                                    Padding(
+                                      padding: const EdgeInsets.all(12),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            article.title,
+                                            style: const TextStyle(
+                                              fontSize: 17,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text('Source: ${article.source}'),
+                                          Text(
+                                            'Date: ${formatDate(article.date)}',
+                                          ),
+                                          Align(
+                                            alignment: Alignment.centerRight,
+                                            child: IconButton(
+                                              icon: Icon(
+                                                isBookmarked(article)
+                                                    ? Icons.bookmark
+                                                    : Icons.bookmark_border,
+                                                color: Colors.blue,
+                                              ),
+                                              onPressed: () =>
+                                                  toggleBookmark(article),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: selectedTab == 'News' ? 0 : 1,
+        onTap: (index) {
+          setState(() {
+            selectedTab = index == 0 ? 'News' : 'Bookmarks';
+          });
+          if (index == 0) fetchNews();
+        },
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.article),
+            label: 'News',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.bookmark),
+            label: 'Bookmarks',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// Format article date
+String formatDate(String date) {
+  try {
+    return DateFormat('dd MMM yyyy')
+        .format(DateTime.parse(date).toLocal());
+  } catch (_) {
+    return 'Unknown date';
+  }
+}
+
+// Article details and personal notes screen
+class ArticleDetailPage extends StatefulWidget {
+  final Article article;
+  final bool bookmarked;
+  final VoidCallback onBookmark;
+
+  const ArticleDetailPage({
+    super.key,
+    required this.article,
+    required this.bookmarked,
+    required this.onBookmark,
+  });
+
+  @override
+  State<ArticleDetailPage> createState() =>
+      _ArticleDetailPageState();
+}
+
+class _ArticleDetailPageState extends State<ArticleDetailPage> {
+  final TextEditingController notesController =
+      TextEditingController();
+
+  bool saved = false;
+  bool isSaved = false;
+
+  @override
+  void initState() {
+    super.initState();
+    loadNote();
+  }
+
+  Future<void> loadNote() async {
+    final prefs = await SharedPreferences.getInstance();
+    final note = prefs.getString('note_${widget.article.url}') ?? '';
+
+    setState(() {
+      notesController.text = note;
+    });
+  }
+
+  // Save personal note
+  Future<void> saveNote() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString(
+      'note_${widget.article.url}',
+      notesController.text,
+    );
+
+    setState(() {
+      saved = true;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Note saved successfully!')),
+    );
+  }
+
+  @override
+  void dispose() {
+    notesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final article = widget.article;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Article Details'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.bookmark_add),
+            onPressed: widget.onBookmark,
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (article.image.isNotEmpty)
+              Image.network(
+                article.image,
+                width: double.infinity,
+                height: 220,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) =>
+                    const SizedBox(height: 100),
+              ),
+
+            const SizedBox(height: 15),
+
+            Text(
+              article.title,
+              style: const TextStyle(
+                fontSize: 23,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            Text('Source: ${article.source}'),
+            Text('Published: ${formatDate(article.date)}'),
+
+            const Divider(height: 30),
+
+            const Text(
+              'Description',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 8),
+
+            Text(article.description),
+
+            const SizedBox(height: 15),
+
+            const Text(
+              'Article Content',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 8),
+
+            Text(article.content),
+
+            const SizedBox(height: 25),
+
+            const Text(
+              'Personal Notes',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            TextField(
+              controller: notesController,
+              maxLines: 5,
+              decoration: const InputDecoration(
+                hintText: 'Write your personal notes here...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: saveNote,
+                icon: const Icon(Icons.save),
+                label: const Text('Save Note'),
+              ),
+            ),
+
+            if (article.url.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              SelectableText(
+                'Original article link: ${article.url}',
+                style: const TextStyle(color: Colors.blue),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
